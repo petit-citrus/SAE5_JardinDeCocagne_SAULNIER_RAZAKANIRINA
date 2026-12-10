@@ -2,6 +2,8 @@
 
 namespace App\Controller;
 
+use App\Repository\StockLegumeRepository;
+use App\Repository\StructureRepository;
 use App\Service\Panier\CompositionPanierService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
@@ -13,34 +15,70 @@ class PanierController extends AbstractController
     #[Route('/paniers', name: 'app_paniers', methods: ['GET', 'POST'])]
     public function index(
         Request $request,
-        CompositionPanierService $compositionService
+        CompositionPanierService $compositionService,
+        StockLegumeRepository $stockLegumeRepository,
+        StructureRepository $structureRepository
     ): Response {
-        // 1. Prix fixes pour cette première version.
-        $prix = [
-            'carottes' => 2.0,
-            'pommes_de_terre' => 1.5,
-            'poireaux' => 3.0,
-        ];
+        // 1. Récupération de la structure de démonstration.
+        $structure = $structureRepository->findOneBy([
+            'nom' => 'Jardins de Cocagne de Thaon-les-Vosges',
+        ]);
 
-        $unites = [
-            'carottes' => 'kg',
-            'pommes_de_terre' => 'kg',
-            'poireaux' => 'kg',
-        ];
+        // 2. Initialisation des données des produits.
+        $prix = [];
+        $unites = [];
+        $pasDistribution = [];
+        $quantites = [];
 
-        $pasDistribution = [
-            'carottes' => 0.1,
-            'pommes_de_terre' => 0.25,
-            'poireaux' => 0.1,
-        ];
+        // 3. Récupération des stocks depuis PostgreSQL.
+        if ($structure !== null) {
+            $stocksBDD = $stockLegumeRepository->findBy([
+                'structure' => $structure,
+                'periode' => 'automne-hiver 2026-2027',
+            ]);
 
-        // 2. Valeurs initiales affichées dans le formulaire.
-        $quantites = [
-            'carottes' => '10',
-            'pommes_de_terre' => '15',
-            'poireaux' => '8',
-        ];
+            foreach ($stocksBDD as $stockBDD) {
+                $produit = $stockBDD->getProduit();
 
+                if ($produit === null) {
+                    continue;
+                }
+
+                // Exclure les produits représentant des paniers.
+                if (!in_array(
+                    $produit->getType(),
+                    ['legume', 'fruit'],
+                    true
+                )) {
+                    continue;
+                }
+
+                $nom = $produit->getNom();
+
+                if ($nom === null) {
+                    continue;
+                }
+
+                // Construire une clé compatible avec notre algorithme.
+                // Exemple : "Pommes de terre" -> "pommes_de_terre".
+                $cle = strtolower(str_replace(' ', '_', $nom));
+
+                $prix[$cle] = $produit->getPrixHt();
+                $unites[$cle] = $produit->getUnite();
+                $quantites[$cle] = (string) $stockBDD->getQuantite();
+
+                // Règle provisoire :
+                // kg = distribution par 0,1 kg
+                // pièce ou botte = distribution par unité entière.
+                $pasDistribution[$cle] = in_array(
+                    $produit->getUnite(),
+                    ['pièce', 'botte'],
+                    true
+                ) ? 1.0 : 0.1;
+            }
+        }
+
+        // 4. Paramètres provisoires des types de paniers.
         $nombresPaniers = [
             'Simple' => '10',
             'Familial' => '5',
@@ -51,7 +89,7 @@ class PanierController extends AbstractController
             'Familial' => 10.0,
         ];
 
-        // 3. Méthode de répartition sélectionnée par défaut.
+        // 5. Méthodes de répartition disponibles.
         $methodeRepartition = 'equitable';
 
         $methodesAutorisees = [
@@ -59,12 +97,17 @@ class PanierController extends AbstractController
             'homogene',
         ];
 
-        // 4. Initialisation des résultats et des erreurs.
+        // 6. Initialisation des résultats et des erreurs.
         $erreurs = [];
         $resultat = null;
         $analyseDiversite = [];
 
-        // 5. Traitement des données envoyées par le formulaire.
+        // Empêcher le calcul lorsqu'aucun stock n'est disponible.
+        if (empty($quantites)) {
+            $erreurs[] = 'Aucun stock disponible pour cette structure et cette période.';
+        }
+
+        // 7. Traitement du formulaire.
         if ($request->isMethod('POST')) {
 
             // Vérification du jeton CSRF.
@@ -81,7 +124,7 @@ class PanierController extends AbstractController
                     'Jeton de sécurité invalide. Veuillez réessayer.';
             }
 
-            // Récupération des données du formulaire.
+            // Récupération des données envoyées par le formulaire.
             $quantitesEnvoyees = $request->request->all('stocks');
             $paniersEnvoyes = $request->request->all('paniers');
 
@@ -104,7 +147,7 @@ class PanierController extends AbstractController
                 $methodeRepartition = $methodeEnvoyee;
             }
 
-            // Mise à jour des quantités de légumes.
+            // Mise à jour des quantités saisies dans le formulaire.
             foreach ($quantites as $legume => $valeurParDefaut) {
                 $saisie = $quantitesEnvoyees[$legume] ?? '';
 
@@ -123,7 +166,7 @@ class PanierController extends AbstractController
             }
         }
 
-        // 6. Validation et construction du tableau des stocks.
+        // 8. Validation et construction du tableau des stocks.
         $stocks = [];
 
         foreach ($quantites as $legume => $saisie) {
@@ -153,7 +196,7 @@ class PanierController extends AbstractController
             ];
         }
 
-        // 7. Validation et construction des types de paniers.
+        // 9. Validation et construction des types de paniers.
         $typesPaniers = [];
 
         foreach ($nombresPaniers as $nom => $saisie) {
@@ -180,13 +223,12 @@ class PanierController extends AbstractController
             ];
         }
 
-        // 8. Génération de la composition selon la méthode choisie.
+        // 10. Calcul de la composition.
         if (empty($erreurs)) {
 
             if ($methodeRepartition === 'homogene') {
 
-                // Nouvelle méthode : répartition des mêmes légumes
-                // entre les différents types de paniers.
+                // Répartition homogène des produits entre les paniers.
                 $resultat = $compositionService
                     ->genererCompositionHomogene(
                         $stocks,
@@ -195,8 +237,7 @@ class PanierController extends AbstractController
 
             } else {
 
-                // Méthode précédente : répartition équitable
-                // selon les valeurs cibles.
+                // Répartition équitable selon les valeurs cibles.
                 $resultat = $compositionService
                     ->genererCompositionEquitable(
                         $stocks,
@@ -204,12 +245,12 @@ class PanierController extends AbstractController
                     );
             }
 
-            // 9. Analyse de la diversité des compositions.
+            // Analyse de la diversité des paniers générés.
             $analyseDiversite = $compositionService
                 ->analyserDiversite($resultat);
         }
 
-        // 10. Envoi des données et des résultats au template Twig.
+        // 11. Affichage du formulaire et des résultats.
         return $this->render('paniers/index.html.twig', [
             'prix' => $prix,
             'quantites' => $quantites,
