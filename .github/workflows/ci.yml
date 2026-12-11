@@ -1,0 +1,75 @@
+name: CI - Symfony
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - main
+
+  push:
+    branches:
+      - dev
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests PHP et Symfony
+    runs-on: ubuntu-latest
+
+    env:
+      APP_ENV: test
+      APP_SECRET: ci_secret_for_tests
+      DATABASE_URL: "postgresql://app:password@127.0.0.1:5432/app?serverVersion=16&charset=utf8"
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: app
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d app"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Recuperer le code
+        uses: actions/checkout@v4
+
+      - name: Installer PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, intl, pdo_pgsql, xml, dom, ctype, iconv, zip
+          coverage: none
+          tools: composer:v2
+
+      - name: Verifier composer.json
+        run: composer validate --no-check-publish
+
+      - name: Installer les dependances
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Verifier la syntaxe PHP
+        run: |
+          find src tests -name "*.php" -print0 |
+            xargs -0 -r -n1 php -l
+
+      - name: Creer la base de test
+        run: php bin/console doctrine:database:create --if-not-exists
+
+      - name: Executer les migrations
+        run: php bin/console doctrine:migrations:migrate --no-interaction
+
+      - name: Charger les fixtures
+        run: php bin/console doctrine:fixtures:load --no-interaction
+
+      - name: Executer les tests PHPUnit
+        run: php vendor/bin/phpunit
