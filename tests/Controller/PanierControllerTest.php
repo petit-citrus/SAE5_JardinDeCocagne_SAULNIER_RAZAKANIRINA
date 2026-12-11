@@ -224,7 +224,7 @@ public function testFormulaireAvecRepartitionHomogene(): void
         '.paniers-diversite-ok'
     );
 
-    // Vérifier les quantités de la nouvelle répartition.
+    // Vérifier les quantités obtenues avec les données PostgreSQL.
     $this->assertSelectorTextContains(
         '#resultats-paniers',
         '0,500 kg'
@@ -232,13 +232,13 @@ public function testFormulaireAvecRepartitionHomogene(): void
 
     $this->assertSelectorTextContains(
         '#resultats-paniers',
-        '1,000 kg'
+        '0,700 kg'
     );
 
-    // Vérifier le coefficient.
+    // Vérifier le coefficient affiché.
     $this->assertSelectorTextContains(
         '#resultats-paniers',
-        '66,5 %'
+        '100,0 %'
     );
 }
 

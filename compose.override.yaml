@@ -37,6 +37,9 @@ services:
     depends_on:
       database:
         condition: service_healthy
+    networks:
+      - default
+      - app_network
 
 volumes:
   symfony_cache:
